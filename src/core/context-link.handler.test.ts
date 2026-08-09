@@ -1,8 +1,8 @@
 // The REAL request handler — link-map ingest, authorization, and the local/remote read split.
 // The cli test drives the shim against a stand-in handler; this one drives the actual code that
 // decides WHICH bytes a request may see, which is the part with teeth.
-import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { handleContextLinkRequest, initContextLink, type ContextLinkDeps } from './context-link'
@@ -14,6 +14,9 @@ import type { ContextLinkMap } from '../shared/types'
 import type { PtyManager } from './pty-manager'
 
 const dir = mkdtempSync(join(tmpdir(), 'ctxlink-h-'))
+const realHome = process.env.HOME
+const realXdgConfigHome = process.env.XDG_CONFIG_HOME
+let home = ''
 let plat: FakePlatform
 let captured: string[] = []
 
@@ -38,14 +41,37 @@ function start(deps: ContextLinkDeps = {}): void {
   plat = fakePlatform({ userDataDir: dir })
   initPlatform(plat)
   captured = []
-  initContextLink(fakePty(), deps)
+  initContextLink(fakePty(), deps, { installAgentIntegrations: false })
 }
 
-beforeEach(() => start())
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'ctxlink-h-home-'))
+  process.env.HOME = home
+  process.env.XDG_CONFIG_HOME = join(home, '.config')
+  start()
+})
+
+afterEach(() => {
+  if (realHome === undefined) delete process.env.HOME
+  else process.env.HOME = realHome
+  if (realXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME
+  else process.env.XDG_CONFIG_HOME = realXdgConfigHome
+  rmSync(home, { recursive: true, force: true })
+})
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 const CLAUDE_LINE = JSON.stringify({ type: 'user', message: { content: 'ship it' } })
+
+describe('initContextLink', () => {
+  it('keeps handler tests out of global agent integrations', () => {
+    expect(existsSync(join(dir, 'context-links', 'context.sh'))).toBe(true)
+    expect(existsSync(join(home, '.claude', 'skills', 'get-linked-context', 'SKILL.md'))).toBe(false)
+    expect(existsSync(join(home, '.codex', 'AGENTS.md'))).toBe(false)
+    expect(existsSync(join(home, '.gemini', 'GEMINI.md'))).toBe(false)
+    expect(existsSync(join(home, '.config', 'opencode', 'AGENTS.md'))).toBe(false)
+  })
+})
 
 describe('handleContextLinkRequest — authorization', () => {
   it('serves only the requester\'s own document', async () => {
